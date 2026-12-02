@@ -25,8 +25,13 @@ public partial class Game : Node2D
 	private AudioStreamPlayer _sfx;
 	private Label _hud, _logLabel;
 	private RandomNumberGenerator _rng = new();
+	private Texture2D _sheet;
+	private readonly Dictionary<string, AtlasTexture> _tex = new();
+	private bool _debugSheet;
+	private Vector2 _mouse;
 	private class Mob { public Vector2I Pos; public MobDef Def; public int Hp; }
 	private class Item { public ItemDef Def; }
+	private class TileRect { public int x { get; set; } public int y { get; set; } public int w { get; set; } public int h { get; set; } }
 
 	public override void _Ready()
 	{
@@ -45,7 +50,37 @@ public partial class Game : Node2D
 		AddChild(_logLabel);
 		_mobDefs = JsonSerializer.Deserialize<List<MobDef>>(FileAccess.GetFileAsString("res://data/mobs.json"));
 		_itemDefs = JsonSerializer.Deserialize<List<ItemDef>>(FileAccess.GetFileAsString("res://data/items.json"));
+		LoadTiles();
 		QueueRedraw();
+	}
+
+	private void LoadTiles()
+	{
+		var sheetPath = "res://assets/tiles/1bit/Tilesheet/colored-transparent.png";
+		var mapPath = "res://data/tiles.json";
+		if (!ResourceLoader.Exists(sheetPath) || !ResourceLoader.Exists(mapPath))
+			return;
+		_sheet = GD.Load<Texture2D>(sheetPath);
+		var map = JsonSerializer.Deserialize<Dictionary<string, TileRect>>(FileAccess.GetFileAsString(mapPath));
+		foreach (var kv in map)
+			if (kv.Value.w > 0 && kv.Value.h > 0)
+				_tex[kv.Key] = new AtlasTexture { Atlas = _sheet, Region = new Rect2(kv.Value.x, kv.Value.y, kv.Value.w, kv.Value.h) };
+	}
+
+	private static string MobKey(string name) => name switch
+	{
+		"крыса" => "rat",
+		"гоблин" => "goblin",
+		"орк" => "orc",
+		"скелет" => "skeleton",
+		_ => name
+	};
+
+	private void Sprite(string key, Vector2I cell, Vector2 off)
+	{
+		if (_sheet == null || !_tex.TryGetValue(key, out var t))
+			return;
+		DrawTextureRect(t, new Rect2(off + new Vector2(cell.X * Cell, cell.Y * Cell), new Vector2(Cell, Cell)), false);
 	}
 
 	private void NewRun(ulong seed)
@@ -101,10 +136,26 @@ public partial class Game : Node2D
 		UpdateFov();
 	}
 
+	public override void _Input(InputEvent @event)
+	{
+		if (@event is InputEventMouse m)
+		{
+			_mouse = m.Position;
+			if (_debugSheet)
+				QueueRedraw();
+		}
+	}
+
 	public override void _UnhandledInput(InputEvent @event)
 	{
 		if (@event is not InputEventKey k || !k.Pressed || k.Echo)
 			return;
+		if (k.Keycode == Key.F1 && _sheet != null)
+		{
+			_debugSheet = !_debugSheet;
+			QueueRedraw();
+			return;
+		}
 		if (k.Keycode == Key.F11)
 		{
 			var w = GetWindow();
@@ -263,12 +314,17 @@ public partial class Game : Node2D
 	{
 		var vp = GetViewportRect().Size;
 		DrawRect(new Rect2(Vector2.Zero, vp), new Color("0b0d12"));
+		if (_debugSheet && _sheet != null)
+		{
+			DrawSheetDebug(vp);
+			return;
+		}
 		if (_state == State.Menu)
 		{
 			Centered("CROSSROGUE", 300, 44, new Color("e8c15a"));
 			Centered("кроссплатформенный roguelike", 350, 20, Colors.White);
 			Centered("Enter — начать игру", 400, 20, new Color("9aa9c9"));
-			Centered("WASD/стрелки — ход и атака, Space — ждать, Esc — меню", 430, 16, new Color("9aa9c9"));
+			Centered("WASD/стрелки — ход и атака, Space — ждать, Esc — меню, F1 — калибратор тайлов", 430, 16, new Color("9aa9c9"));
 			return;
 		}
 		var off = new Vector2((vp.X - _d.W * Cell) / 2f, 44);
@@ -283,16 +339,38 @@ public partial class Game : Node2D
 				if (!vis)
 					c = c.Darkened(0.55f);
 				DrawRect(new Rect2(off + new Vector2(x * Cell, y * Cell), new Vector2(Cell - 1, Cell - 1)), c);
+				if (vis)
+					Sprite(_d.IsWall(x, y) ? "wall" : "floor", p, off);
 			}
 		foreach (var kv in _items)
 			if (_vis.Contains(kv.Key))
-				Glyph(kv.Key, kv.Value.Def.glyph, kv.Value.Def.color, off);
+			{
+				var ik = kv.Value.Def.effect == "heal" ? "potion" : "sword";
+				if (_tex.ContainsKey(ik))
+					Sprite(ik, kv.Key, off);
+				else
+					Glyph(kv.Key, kv.Value.Def.glyph, kv.Value.Def.color, off);
+			}
 		if (_seen.Contains(_d.Stairs))
-			Glyph(_d.Stairs, ">", _vis.Contains(_d.Stairs) ? "7fd67f" : "3f6b3f", off);
+		{
+			if (_tex.ContainsKey("stairs"))
+				Sprite("stairs", _d.Stairs, off);
+			else
+				Glyph(_d.Stairs, ">", _vis.Contains(_d.Stairs) ? "7fd67f" : "3f6b3f", off);
+		}
 		foreach (var m in _mobs)
 			if (_vis.Contains(m.Pos))
-				Glyph(m.Pos, m.Def.glyph, m.Def.color, off);
-		Glyph(_player, "@", "ffd75e", off);
+			{
+				var mk = MobKey(m.Def.name);
+				if (_tex.ContainsKey(mk))
+					Sprite(mk, m.Pos, off);
+				else
+					Glyph(m.Pos, m.Def.glyph, m.Def.color, off);
+			}
+		if (_tex.ContainsKey("player"))
+			Sprite("player", _player, off);
+		else
+			Glyph(_player, "@", "ffd75e", off);
 		if (_state == State.Dead || _state == State.Win)
 		{
 			DrawRect(new Rect2(0, 250, vp.X, 180), new Color(0, 0, 0, 0.78f));
@@ -300,6 +378,17 @@ public partial class Game : Node2D
 			Centered($"Этаж {_depth}, убито врагов: {_kills}, seed {_seed}", 350, 20, Colors.White);
 			Centered("R — новый забег, Esc — меню", 385, 18, new Color("9aa9c9"));
 		}
+	}
+
+	private void DrawSheetDebug(Vector2 vp)
+	{
+		float s = Mathf.Min(vp.X / _sheet.GetWidth(), vp.Y / _sheet.GetHeight());
+		var off = (vp - new Vector2(_sheet.GetWidth(), _sheet.GetHeight()) * s) / 2f;
+		DrawTextureRect(_sheet, new Rect2(off, new Vector2(_sheet.GetWidth(), _sheet.GetHeight()) * s), false);
+		DrawLine(new Vector2(_mouse.X, 0), new Vector2(_mouse.X, vp.Y), Colors.Red);
+		DrawLine(new Vector2(0, _mouse.Y), new Vector2(vp.X, _mouse.Y), Colors.Red);
+		var sp = (_mouse - off) / s;
+		DrawString(_font, new Vector2(10, 24), $"x={(int)sp.X}  y={(int)sp.Y}   F1 — выйти", HorizontalAlignment.Left, -1, 18, Colors.Yellow);
 	}
 
 	private void Glyph(Vector2I c, string g, string col, Vector2 off)
