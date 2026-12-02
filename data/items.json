@@ -1,0 +1,4 @@
+[
+ {"name":"зелье лечения","glyph":"!","color":"e05a8a","effect":"heal","value":6},
+ {"name":"меч","glyph":"/","color":"7fd6e0","effect":"atk","value":1}
+]

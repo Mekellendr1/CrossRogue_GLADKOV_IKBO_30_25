@@ -1,0 +1,6 @@
+[
+ {"name":"крыса","glyph":"r","color":"b08968","hp":4,"atk":1},
+ {"name":"гоблин","glyph":"g","color":"7fb069","hp":6,"atk":2},
+ {"name":"орк","glyph":"o","color":"e07a5f","hp":9,"atk":3},
+ {"name":"скелет","glyph":"s","color":"d8d8d8","hp":7,"atk":2}
+]
