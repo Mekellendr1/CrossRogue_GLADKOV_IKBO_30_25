@@ -47,7 +47,7 @@ public partial class Game : Node2D
 	private readonly List<Floater> _floaters = new();
 	private readonly List<Bomb> _bombs = new();
 	private readonly List<Particle> _parts = new();
-	private class Mob { public Vector2I Pos; public Vector2 Vis; public MobDef Def; public int Hp; public float HurtT; }
+	private class Mob { public Vector2I Pos; public Vector2 Vis; public MobDef Def; public int Hp; public float HurtT; public int Skip; public int Distract; }
 	private class Item { public ItemDef Def; }
 	private class TileRect { public int x { get; set; } public int y { get; set; } public int w { get; set; } public int h { get; set; } }
 	private class Floater { public Vector2 Cell; public string Text; public Color Col; public float T; }
@@ -501,7 +501,7 @@ public partial class Game : Node2D
 			}
 			return;
 		}
-				if (k.Keycode == Key.C)
+		if (k.Keycode == Key.C)
 		{
 			if (_rollCd > 0)
 				Log($"Перекат восстановится через {_rollCd} ход(а).");
@@ -515,15 +515,30 @@ public partial class Game : Node2D
 					Log("Туда нельзя перекатиться.");
 				else
 				{
+					var victim = MobAt(mid);
+					if (victim != null)
+						victim.Skip = 1;
 					_player = land;
 					_rollCd = 3;
-					Log("Перекат через противника!");
+					Log(victim != null ? "Перекат через противника — он не успел ударить!" : "Перекат!");
 					SpawnSparks(mid, 5, new Color("9aa9c9"));
 					SpawnSparks(land, 5, new Color("9aa9c9"));
 					Play("pickup");
 					EndTurn();
 				}
 			}
+			return;
+		}
+		if (k.Keycode == Key.E)
+		{
+			if (_hasShopRoom && Mathf.Abs(_player.X - _merchant.X) + Mathf.Abs(_player.Y - _merchant.Y) == 1)
+			{
+				_shopOpen = true;
+				Log("Торговец: «Смотри товар, путник».");
+				QueueRedraw();
+			}
+			else
+				Log("Рядом нет торговца.");
 			return;
 		}
 		Vector2I dir = k.Keycode switch
@@ -604,6 +619,15 @@ public partial class Game : Node2D
 		EndTurn();
 	}
 
+	private void Wander(Mob m)
+	{
+		var dirs = new[] { new Vector2I(1, 0), new Vector2I(-1, 0), new Vector2I(0, 1), new Vector2I(0, -1) };
+		var d = dirs[_rng.RandiRange(0, 3)];
+		var np = m.Pos + d;
+		if (_d.IsFloor(np.X, np.Y) && np != _player && MobAt(np) == null && !(_hasShopRoom && np == _merchant))
+			m.Pos = np;
+	}
+
 	private void MobsTurn()
 	{
 		foreach (var m in _mobs.ToArray())
@@ -611,6 +635,11 @@ public partial class Game : Node2D
 			int dist = Mathf.Abs(m.Pos.X - _player.X) + Mathf.Abs(m.Pos.Y - _player.Y);
 			if (dist == 1)
 			{
+				if (m.Skip > 0)
+				{
+					m.Skip--;
+					continue;
+				}
 				int dmg = Mathf.Max(1, m.Def.atk - _armor);
 				_hp -= dmg;
 				_shakeT = 0.3f;
@@ -634,6 +663,18 @@ public partial class Game : Node2D
 			}
 			if (!_vis.Contains(m.Pos))
 				continue;
+			if (m.Distract > 0)
+			{
+				Wander(m);
+				m.Distract--;
+				continue;
+			}
+			if (_rng.Randf() < 0.25f)
+			{
+				m.Distract = _rng.RandiRange(1, 3);
+				Wander(m);
+				continue;
+			}
 			var path = _astar.GetIdPath(m.Pos, _player);
 			if (path.Count < 2)
 				continue;
@@ -689,7 +730,7 @@ public partial class Game : Node2D
 			Centered("CROSSROGUE", 300, ts, new Color("e8c15a"));
 			Centered("кроссплатформенный roguelike", 350, 20, Colors.White);
 			Centered("Enter — начать игру", 400, 20, new Color("9aa9c9"));
-			Centered("WASD — ход/атака, C — перекат, Space — ждать, H — зелье, B — бомба, Tab — лог", 430, 16, new Color("9aa9c9"));
+			Centered("WASD — ход/атака, C — перекат, H — зелье, B — бомба, E — лавка, Tab — лог", 430, 16, new Color("9aa9c9"));
 			return;
 		}
 		var shake = _shakeT > 0
@@ -743,13 +784,28 @@ public partial class Game : Node2D
 				if (m.HurtT > 0)
 					DrawRect(new Rect2(off + new Vector2(m.Vis.X * Cell, m.Vis.Y * Cell), new Vector2(Cell, Cell)),
 						new Color(1, 1, 1, (m.HurtT / 0.18f) * 0.65f));
+				if (m.Distract > 0)
+					DrawString(_font, off + new Vector2(m.Vis.X * Cell + 10f, m.Vis.Y * Cell + 2f), "?", HorizontalAlignment.Left, -1, 16,
+						new Color("9aa9c9", 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 200f)));
 			}
 		if (_hasShopRoom && _seen.Contains(_merchant))
 		{
+			var mc = off + new Vector2((_merchant.X + 0.5f) * Cell, (_merchant.Y + 0.5f) * Cell);
+			float mg = 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 400f);
+			DrawCircle(mc, Cell * 0.6f, new Color(0.95f, 0.8f, 0.3f, 0.10f + 0.08f * mg));
+			bool nearShop = Mathf.Abs(_player.X - _merchant.X) + Mathf.Abs(_player.Y - _merchant.Y) == 1;
+			if (nearShop)
+				DrawRect(new Rect2(off + new Vector2(_merchant.X * Cell, _merchant.Y * Cell), new Vector2(Cell, Cell)),
+					new Color(1f, 0.85f, 0.3f, 0.35f + 0.35f * mg));
 			if (_tex.ContainsKey("merchant"))
 				Sprite("merchant", _merchant, off);
 			else
 				Glyph(_merchant, "M", "e8c15a", off);
+			float mbob = Mathf.Sin(Time.GetTicksMsec() / 250f) * 2f;
+			if (nearShop)
+				DrawString(_font, mc + new Vector2(-10f, -Cell * 0.7f + mbob), "[E]", HorizontalAlignment.Left, -1, 14, new Color("ffd75e", 0.6f + 0.4f * mg));
+			else
+				DrawString(_font, mc + new Vector2(-4f, -Cell * 0.7f + mbob), "$", HorizontalAlignment.Left, -1, 16, new Color("ffd75e", 0.5f + 0.5f * mg));
 		}
 		foreach (var b in _bombs)
 			if (_vis.Contains(b.Cell))
