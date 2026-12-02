@@ -1,4 +1,5 @@
 using Godot;
+using System;
 using System.Collections.Generic;
 using System.Text.Json;
 
@@ -10,10 +11,12 @@ public partial class Game : Node2D
 	private enum State { Menu, Play, Dead, Win }
 	private State _state = State.Menu;
 	private const int Cell = 30, MaxDepth = 5;
+	private const int PriceBomb = 10, PriceArmor = 15, PricePotion = 8;
 	private Dungeon _d = new();
 	private Vector2I _player;
 	private Vector2 _playerVis;
 	private int _hp = 20, _maxHp = 20, _atk = 3, _depth = 1, _kills = 0, _potions = 0;
+	private int _gold, _bombCount, _armor, _swords;
 	private ulong _seed;
 	private HashSet<Vector2I> _vis = new(), _seen = new();
 	private List<Mob> _mobs = new();
@@ -31,15 +34,23 @@ public partial class Game : Node2D
 	private bool _debugSheet;
 	private bool _showLog;
 	private bool _warnedLow;
+	private bool _shopOpen;
+	private bool _hasShopRoom;
+	private Rect2I _shopRoom;
+	private Vector2I _merchant = new(-1, -1);
 	private Vector2 _mouse;
 	private float _shakeT;
 	private float _floorFade = 1f;
 	private float _playerHurtT;
 	private readonly List<Floater> _floaters = new();
+	private readonly List<Bomb> _bombs = new();
+	private readonly List<Particle> _parts = new();
 	private class Mob { public Vector2I Pos; public Vector2 Vis; public MobDef Def; public int Hp; public float HurtT; }
 	private class Item { public ItemDef Def; }
 	private class TileRect { public int x { get; set; } public int y { get; set; } public int w { get; set; } public int h { get; set; } }
 	private class Floater { public Vector2 Cell; public string Text; public Color Col; public float T; }
+	private class Bomb { public Vector2I Cell; public int Fuse; }
+	private class Particle { public Vector2 Pos; public Vector2 Vel; public float T; public float MaxT; public Color Col; public float Size; }
 
 	private bool LowHp => _hp * 10 <= _maxHp * 3;
 
@@ -142,6 +153,113 @@ public partial class Game : Node2D
 		DrawTextureRect(t, new Rect2(center - new Vector2(size / 2f, size / 2f), new Vector2(size, size)), false, mod);
 	}
 
+	private void Buy(int price, Action apply)
+	{
+		if (_gold < price)
+		{
+			Log("Мало золота.");
+			return;
+		}
+		_gold -= price;
+		apply();
+		Play("pickup");
+	}
+
+	private void DropCoins(Vector2I pos)
+	{
+		int g = _rng.RandiRange(2, 5);
+		_gold += g;
+		AddFloater(pos, $"+{g} з", new Color("ffd75e"));
+		for (int i = 0; i < 6; i++)
+		{
+			float ang = (float)GD.RandRange(0, Mathf.Tau);
+			_parts.Add(new Particle
+			{
+				Pos = new Vector2(pos.X + 0.5f, pos.Y + 0.5f),
+				Vel = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) * 1.5f,
+				T = 0.4f, MaxT = 0.4f, Col = new Color("ffd75e"), Size = 4f
+			});
+		}
+		Play("pickup");
+	}
+
+	private void SpawnSparks(Vector2I cell, int count, Color col)
+	{
+		for (int i = 0; i < count; i++)
+		{
+			float ang = (float)GD.RandRange(0, Mathf.Tau);
+			_parts.Add(new Particle
+			{
+				Pos = new Vector2(cell.X + 0.5f, cell.Y + 0.5f),
+				Vel = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) * 2.5f,
+				T = 0.3f, MaxT = 0.3f, Col = col, Size = 3f
+			});
+		}
+	}
+
+	private void Explode(Vector2I c)
+	{
+		Play("death");
+		_shakeT = 0.5f;
+		AddFloater(c, "БУМ!", new Color("ffb347"));
+		for (int i = 0; i < 26; i++)
+		{
+			float ang = i / 26f * Mathf.Tau;
+			float sp = (float)GD.RandRange(2f, 4.5f);
+			_parts.Add(new Particle
+			{
+				Pos = new Vector2(c.X + 0.5f, c.Y + 0.5f),
+				Vel = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) * sp,
+				T = 0.5f, MaxT = 0.5f,
+				Col = i % 2 == 0 ? new Color("ffb347") : new Color("e05a5a"),
+				Size = 5f
+			});
+		}
+		foreach (var m in _mobs.ToArray())
+			if (Mathf.Max(Mathf.Abs(m.Pos.X - c.X), Mathf.Abs(m.Pos.Y - c.Y)) <= 2)
+			{
+				_mobs.Remove(m);
+				_kills++;
+				Log($"{m.Def.name} испарился.");
+				DropCoins(m.Pos);
+			}
+		if (Mathf.Max(Mathf.Abs(_player.X - c.X), Mathf.Abs(_player.Y - c.Y)) <= 2)
+		{
+			int dmg = Mathf.Max(1, 6 - _armor);
+			_hp -= dmg;
+			_playerHurtT = 0.18f;
+			AddFloater(_player, $"-{dmg}", new Color("e05a5a"));
+			Log("Тебя задело взрывом!");
+			if (_hp <= 0)
+			{
+				_state = State.Dead;
+				Log("Ты подорвался на собственной бомбе...");
+			}
+		}
+	}
+
+	private void TickBombs()
+	{
+		for (int i = _bombs.Count - 1; i >= 0; i--)
+		{
+			_bombs[i].Fuse--;
+			if (_bombs[i].Fuse <= 0)
+			{
+				var c = _bombs[i].Cell;
+				_bombs.RemoveAt(i);
+				Explode(c);
+			}
+			else Play("pickup");
+		}
+	}
+
+	private void EndTurn()
+	{
+		MobsTurn();
+		TickBombs();
+		UpdateFov();
+	}
+
 	private void NewRun(ulong seed)
 	{
 		_seed = seed;
@@ -150,9 +268,16 @@ public partial class Game : Node2D
 		_atk = 3;
 		_kills = 0;
 		_potions = 0;
+		_gold = 0;
+		_bombCount = 0;
+		_armor = 0;
+		_swords = 0;
 		_warnedLow = false;
+		_shopOpen = false;
 		_log.Clear();
 		_floaters.Clear();
+		_bombs.Clear();
+		_parts.Clear();
 		NextFloor();
 		_state = State.Play;
 		Log("Добро пожаловать в CrossRogue. дойди до лестницы > на 5 этаже.");
@@ -167,6 +292,19 @@ public partial class Game : Node2D
 		_mobs.Clear();
 		_items.Clear();
 		_seen.Clear();
+		_bombs.Clear();
+		_shopOpen = false;
+		if (_d.Rooms.Count >= 3)
+		{
+			_hasShopRoom = true;
+			_shopRoom = _d.Rooms[1];
+			_merchant = _shopRoom.GetCenter();
+		}
+		else
+		{
+			_hasShopRoom = false;
+			_merchant = new Vector2I(-1, -1);
+		}
 		_rng.Seed = _seed + (ulong)_depth * 104729;
 		_astar = new AStarGrid2D
 		{
@@ -187,6 +325,8 @@ public partial class Game : Node2D
 			var p = floors[_rng.RandiRange(0, floors.Count - 1)];
 			if (p == _player || p == _d.Stairs || MobAt(p) != null)
 				continue;
+			if (_hasShopRoom && _shopRoom.HasPoint(p))
+				continue;
 			var def = _mobDefs[_rng.RandiRange(0, _mobDefs.Count - 1)];
 			_mobs.Add(new Mob { Pos = p, Vis = p, Def = def, Hp = def.hp + _depth });
 		}
@@ -194,6 +334,8 @@ public partial class Game : Node2D
 		{
 			var p = floors[_rng.RandiRange(0, floors.Count - 1)];
 			if (p == _player || _items.ContainsKey(p))
+				continue;
+			if (_hasShopRoom && _shopRoom.HasPoint(p))
 				continue;
 			_items[p] = new Item { Def = _itemDefs[_rng.RandiRange(0, _itemDefs.Count - 1)] };
 		}
@@ -210,6 +352,13 @@ public partial class Game : Node2D
 			m.Vis += (m.Pos - m.Vis) * k;
 			if (m.HurtT > 0)
 				m.HurtT = Mathf.Max(0, m.HurtT - dt);
+		}
+		for (int i = _parts.Count - 1; i >= 0; i--)
+		{
+			_parts[i].Pos += _parts[i].Vel * dt;
+			_parts[i].T -= dt;
+			if (_parts[i].T <= 0)
+				_parts.RemoveAt(i);
 		}
 		if (_shakeT > 0)
 			_shakeT = Mathf.Max(0, _shakeT - dt);
@@ -258,6 +407,33 @@ public partial class Game : Node2D
 			_logLabel.Visible = _showLog;
 			return;
 		}
+		if (_shopOpen)
+		{
+			if (k.Keycode == Key.Escape || k.Keycode == Key.E)
+			{
+				_shopOpen = false;
+				QueueRedraw();
+				return;
+			}
+			if (k.Keycode == Key.Key1)
+				Buy(PriceBomb, () => { _bombCount++; Log("Куплена бомба. B — поставить."); });
+			else if (k.Keycode == Key.Key2)
+			{
+				if (_armor >= 3)
+					Log("Броня уже максимальна.");
+				else
+					Buy(PriceArmor, () => { _armor++; Log($"Куплена броня: {_armor}/3."); });
+			}
+			else if (k.Keycode == Key.Key3)
+			{
+				if (_potions >= 3)
+					Log("Сумка полна.");
+				else
+					Buy(PricePotion, () => { _potions++; Log($"Куплено зелье: {_potions}/3."); });
+			}
+			QueueRedraw();
+			return;
+		}
 		if (_state == State.Menu)
 		{
 			if (k.Keycode == Key.Enter)
@@ -282,8 +458,7 @@ public partial class Game : Node2D
 		}
 		if (k.Keycode == Key.Space)
 		{
-			MobsTurn();
-			UpdateFov();
+			EndTurn();
 			return;
 		}
 		if (k.Keycode == Key.H)
@@ -302,8 +477,21 @@ public partial class Game : Node2D
 				if (!LowHp)
 					_warnedLow = false;
 				Play("pickup");
-				MobsTurn();
-				UpdateFov();
+				EndTurn();
+			}
+			return;
+		}
+		if (k.Keycode == Key.B)
+		{
+			if (_bombCount <= 0)
+				Log("Бомб нет. Купи у торговца.");
+			else
+			{
+				_bombCount--;
+				_bombs.Add(new Bomb { Cell = _player, Fuse = 3 });
+				Log("Бомба установлена: взрыв через 3 хода! Отойди!");
+				Play("pickup");
+				EndTurn();
 			}
 			return;
 		}
@@ -318,12 +506,20 @@ public partial class Game : Node2D
 		if (dir == Vector2I.Zero)
 			return;
 		var target = _player + dir;
+		if (_hasShopRoom && target == _merchant)
+		{
+			_shopOpen = true;
+			Log("Торговец: «Смотри товар, путник».");
+			QueueRedraw();
+			return;
+		}
 		var mob = MobAt(target);
 		if (mob != null)
 		{
 			mob.Hp -= _atk;
 			mob.HurtT = 0.18f;
 			AddFloater(target, $"-{_atk}", new Color("ffd75e"));
+			SpawnSparks(target, 1 + Mathf.Min(_swords, 4), new Color("ffd75e"));
 			Log($"Ты бьёшь: {mob.Def.name} -{_atk} HP.");
 			Play("hit");
 			if (mob.Hp <= 0)
@@ -331,6 +527,7 @@ public partial class Game : Node2D
 				_mobs.Remove(mob);
 				_kills++;
 				Log($"{mob.Def.name} погиб.");
+				DropCoins(target);
 			}
 		}
 		else if (_d.IsFloor(target.X, target.Y))
@@ -353,7 +550,8 @@ public partial class Game : Node2D
 				else
 				{
 					_atk += it.Def.value;
-					Log($"Меч: атака +{it.Def.value}.");
+					_swords++;
+					Log($"Меч: атака +{it.Def.value}. Аура силы растёт ({_swords}).");
 					Play("pickup");
 				}
 			}
@@ -371,8 +569,7 @@ public partial class Game : Node2D
 				return;
 			}
 		}
-		MobsTurn();
-		UpdateFov();
+		EndTurn();
 	}
 
 	private void MobsTurn()
@@ -382,11 +579,12 @@ public partial class Game : Node2D
 			int dist = Mathf.Abs(m.Pos.X - _player.X) + Mathf.Abs(m.Pos.Y - _player.Y);
 			if (dist == 1)
 			{
-				_hp -= m.Def.atk;
+				int dmg = Mathf.Max(1, m.Def.atk - _armor);
+				_hp -= dmg;
 				_shakeT = 0.3f;
 				_playerHurtT = 0.18f;
-				AddFloater(_player, $"-{m.Def.atk}", new Color("e05a5a"));
-				Log($"{m.Def.name} бьёт тебя: -{m.Def.atk} HP.");
+				AddFloater(_player, $"-{dmg}", new Color("e05a5a"));
+				Log($"{m.Def.name} бьёт тебя: -{dmg} HP" + (_armor > 0 ? " (броня держит)" : "") + ".");
 				Play("hit");
 				if (_hp <= 0)
 				{
@@ -421,7 +619,7 @@ public partial class Game : Node2D
 		_vis = new HashSet<Vector2I>(_d.Fov(_player, 8));
 		foreach (var p in _vis)
 			_seen.Add(p);
-		_hud.Text = $"HP {_hp}/{_maxHp}   Атака {_atk}   Зелья {_potions}/3 [H]   Этаж {_depth}/{MaxDepth}   Убито {_kills}   Seed {_seed}";
+		_hud.Text = $"HP {_hp}/{_maxHp}  Атк {_atk}  Зелья {_potions}/3 [H]  Бомбы {_bombCount} [B]  Броня {_armor}  Золото {_gold}  Этаж {_depth}/{MaxDepth}  Seed {_seed}";
 		_hud.AddThemeColorOverride("font_color", LowHp ? new Color("e05a5a") : Colors.White);
 		QueueRedraw();
 	}
@@ -459,7 +657,7 @@ public partial class Game : Node2D
 			Centered("CROSSROGUE", 300, ts, new Color("e8c15a"));
 			Centered("кроссплатформенный roguelike", 350, 20, Colors.White);
 			Centered("Enter — начать игру", 400, 20, new Color("9aa9c9"));
-			Centered("WASD/стрелки — ход и атака, Space — ждать, H — зелье, Tab — лог, F11 — фуллскрин", 430, 16, new Color("9aa9c9"));
+			Centered("WASD — ход/атака, Space — ждать, H — зелье, B — бомба, Tab — лог, F11 — экран", 430, 16, new Color("9aa9c9"));
 			return;
 		}
 		var shake = _shakeT > 0
@@ -474,6 +672,8 @@ public partial class Game : Node2D
 					continue;
 				bool vis = _vis.Contains(p);
 				var c = _d.IsWall(x, y) ? new Color("3a4152") : new Color("171a22");
+				if (_hasShopRoom && _shopRoom.HasPoint(p))
+					c = new Color("4b3a5e");
 				if (!vis)
 					c = c.Darkened(0.55f);
 				DrawRect(new Rect2(off + new Vector2(x * Cell, y * Cell), new Vector2(Cell - 1, Cell - 1)), c);
@@ -512,14 +712,30 @@ public partial class Game : Node2D
 					DrawRect(new Rect2(off + new Vector2(m.Vis.X * Cell, m.Vis.Y * Cell), new Vector2(Cell, Cell)),
 						new Color(1, 1, 1, (m.HurtT / 0.18f) * 0.65f));
 			}
+		if (_hasShopRoom && _seen.Contains(_merchant))
+		{
+			if (_tex.ContainsKey("merchant"))
+				Sprite("merchant", _merchant, off);
+			else
+				Glyph(_merchant, "M", "e8c15a", off);
+		}
+		foreach (var b in _bombs)
+			if (_vis.Contains(b.Cell))
+				Glyph(b.Cell, "o", Time.GetTicksMsec() / 200 % 2 == 0 ? "e05a5a" : "ffd75e", off);
 		var pc = off + new Vector2((_playerVis.X + 0.5f) * Cell, (_playerVis.Y + 0.5f) * Cell);
 		float glow = 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 350f);
-		DrawCircle(pc, Cell * 0.55f, new Color(0.95f, 0.8f, 0.3f, 0.16f + 0.10f * glow));
+		float aura = Mathf.Min(_swords, 4);
+		DrawCircle(pc, Cell * (0.55f + 0.06f * aura), new Color(0.95f, 0.8f, 0.3f, 0.14f + 0.05f * aura + 0.10f * glow));
 		float psc = BreathScale(_playerVis, _playerHurtT, true);
 		if (_tex.ContainsKey("player"))
 			Sprite("player", _playerVis, off, null, psc);
 		else
 			Glyph(_playerVis, "@", "ffd75e", off, psc);
+		for (int i = 0; i < _armor; i++)
+		{
+			float a0 = i * 2.09f - 0.5f;
+			DrawArc(pc, Cell * 0.72f, a0, a0 + 1.2f, 12, new Color("7fb0d6", 0.8f), 2f);
+		}
 		float abob = Mathf.Sin(Time.GetTicksMsec() / 250f) * 3f;
 		float ax = off.X + (_playerVis.X + 0.5f) * Cell;
 		float ay = off.Y + _playerVis.Y * Cell - 4f + abob;
@@ -535,6 +751,11 @@ public partial class Game : Node2D
 			var pos = off + new Vector2((f.Cell.X + 0.5f) * Cell, f.Cell.Y * Cell - (0.9f - f.T) * 28f);
 			DrawString(_font, pos, f.Text, HorizontalAlignment.Center, -1, 16, new Color(f.Col.R, f.Col.G, f.Col.B, a));
 		}
+		foreach (var p in _parts)
+		{
+			float a = Mathf.Clamp(p.T / p.MaxT, 0, 1);
+			DrawCircle(off + p.Pos * Cell, p.Size * a, new Color(p.Col.R, p.Col.G, p.Col.B, a));
+		}
 		if (LowHp)
 		{
 			float hpPulse = 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 300f);
@@ -544,11 +765,20 @@ public partial class Game : Node2D
 		}
 		if (_floorFade < 1f)
 			DrawRect(new Rect2(Vector2.Zero, vp), new Color(0, 0, 0, 1f - _floorFade));
+		if (_shopOpen)
+		{
+			DrawRect(new Rect2(Vector2.Zero, vp), new Color(0, 0, 0, 0.6f));
+			Centered($"ТОРГОВЕЦ   золото: {_gold}", 260, 26, new Color("e8c15a"));
+			Centered("1) Бомба — 10 з   (B — поставить, взрыв через 3 хода)", 310, 18, Colors.White);
+			Centered("2) Броня — 15 з   (снижает урон на 1, максимум 3)", 340, 18, Colors.White);
+			Centered("3) Зелье — 8 з    (H — выпить, максимум 3)", 370, 18, Colors.White);
+			Centered("Esc или E — выйти из лавки", 410, 16, new Color("9aa9c9"));
+		}
 		if (_state == State.Dead || _state == State.Win)
 		{
 			DrawRect(new Rect2(0, 250, vp.X, 180), new Color(0, 0, 0, 0.78f));
 			Centered(_state == State.Dead ? "ТЫ ПОГИБ" : "ПОБЕДА: 5 ЭТАЖЕЙ ПРОЙДЕНЫ", 300, 36, _state == State.Dead ? new Color("e05a5a") : new Color("7fd67f"));
-			Centered($"Этаж {_depth}, убито врагов: {_kills}, seed {_seed}", 350, 20, Colors.White);
+			Centered($"Этаж {_depth}, убито врагов: {_kills}, золото {_gold}, seed {_seed}", 350, 20, Colors.White);
 			Centered("R — новый забег, Esc — меню", 385, 18, new Color("9aa9c9"));
 		}
 	}
