@@ -42,6 +42,8 @@ public partial class Game : Node2D
 	private float _shakeT;
 	private float _floorFade = 1f;
 	private float _playerHurtT;
+	private int _rollCd;
+	private Vector2I _lastDir = new(0, 1);
 	private readonly List<Floater> _floaters = new();
 	private readonly List<Bomb> _bombs = new();
 	private readonly List<Particle> _parts = new();
@@ -257,6 +259,8 @@ public partial class Game : Node2D
 	{
 		MobsTurn();
 		TickBombs();
+		if (_rollCd > 0)
+			_rollCd--;
 		UpdateFov();
 	}
 
@@ -272,6 +276,8 @@ public partial class Game : Node2D
 		_bombCount = 0;
 		_armor = 0;
 		_swords = 0;
+		_rollCd = 0;
+		_lastDir = new Vector2I(0, 1);
 		_warnedLow = false;
 		_shopOpen = false;
 		_log.Clear();
@@ -495,6 +501,31 @@ public partial class Game : Node2D
 			}
 			return;
 		}
+				if (k.Keycode == Key.C)
+		{
+			if (_rollCd > 0)
+				Log($"Перекат восстановится через {_rollCd} ход(а).");
+			else
+			{
+				var mid = _player + _lastDir;
+				var land = _player + _lastDir * 2;
+				if (_d.IsWall(mid.X, mid.Y) || (_hasShopRoom && mid == _merchant))
+					Log("На пути стена — перекат невозможен.");
+				else if (!_d.IsFloor(land.X, land.Y) || MobAt(land) != null || (_hasShopRoom && land == _merchant))
+					Log("Туда нельзя перекатиться.");
+				else
+				{
+					_player = land;
+					_rollCd = 3;
+					Log("Перекат через противника!");
+					SpawnSparks(mid, 5, new Color("9aa9c9"));
+					SpawnSparks(land, 5, new Color("9aa9c9"));
+					Play("pickup");
+					EndTurn();
+				}
+			}
+			return;
+		}
 		Vector2I dir = k.Keycode switch
 		{
 			Key.Up or Key.W => new Vector2I(0, -1),
@@ -506,6 +537,7 @@ public partial class Game : Node2D
 		if (dir == Vector2I.Zero)
 			return;
 		var target = _player + dir;
+		_lastDir = dir;
 		if (_hasShopRoom && target == _merchant)
 		{
 			_shopOpen = true;
@@ -657,7 +689,7 @@ public partial class Game : Node2D
 			Centered("CROSSROGUE", 300, ts, new Color("e8c15a"));
 			Centered("кроссплатформенный roguelike", 350, 20, Colors.White);
 			Centered("Enter — начать игру", 400, 20, new Color("9aa9c9"));
-			Centered("WASD — ход/атака, Space — ждать, H — зелье, B — бомба, Tab — лог, F11 — экран", 430, 16, new Color("9aa9c9"));
+			Centered("WASD — ход/атака, C — перекат, Space — ждать, H — зелье, B — бомба, Tab — лог", 430, 16, new Color("9aa9c9"));
 			return;
 		}
 		var shake = _shakeT > 0
