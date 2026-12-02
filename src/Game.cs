@@ -12,6 +12,7 @@ public partial class Game : Node2D
 	private const int Cell = 30, MaxDepth = 5;
 	private Dungeon _d = new();
 	private Vector2I _player;
+	private Vector2 _playerVis;
 	private int _hp = 20, _maxHp = 20, _atk = 3, _depth = 1, _kills = 0, _potions = 0;
 	private ulong _seed;
 	private HashSet<Vector2I> _vis = new(), _seen = new();
@@ -28,10 +29,19 @@ public partial class Game : Node2D
 	private Texture2D _sheet;
 	private readonly Dictionary<string, AtlasTexture> _tex = new();
 	private bool _debugSheet;
+	private bool _showLog;
+	private bool _warnedLow;
 	private Vector2 _mouse;
-	private class Mob { public Vector2I Pos; public MobDef Def; public int Hp; }
+	private float _shakeT;
+	private float _floorFade = 1f;
+	private float _playerHurtT;
+	private readonly List<Floater> _floaters = new();
+	private class Mob { public Vector2I Pos; public Vector2 Vis; public MobDef Def; public int Hp; public float HurtT; }
 	private class Item { public ItemDef Def; }
 	private class TileRect { public int x { get; set; } public int y { get; set; } public int w { get; set; } public int h { get; set; } }
+	private class Floater { public Vector2 Cell; public string Text; public Color Col; public float T; }
+
+	private bool LowHp => _hp * 10 <= _maxHp * 3;
 
 	public override void _Ready()
 	{
@@ -47,7 +57,7 @@ public partial class Game : Node2D
 		_hud.AddThemeColorOverride("font_color", Colors.White);
 		_hud.AddThemeFontOverride("font", _font);
 		AddChild(_hud);
-		_logLabel = new Label { Position = new Vector2(12, 676) };
+		_logLabel = new Label { Position = new Vector2(12, 676), Visible = false };
 		_logLabel.AddThemeFontSizeOverride("font_size", 15);
 		_logLabel.AddThemeColorOverride("font_color", new Color("9aa9c9"));
 		_logLabel.AddThemeFontOverride("font", _font);
@@ -111,11 +121,25 @@ public partial class Game : Node2D
 
 	private int HealValue() => _itemDefs.Find(d => d.effect == "heal")?.value ?? 6;
 
-	private void Sprite(string key, Vector2I cell, Vector2 off)
+	private void AddFloater(Vector2I cell, string text, Color col)
+		=> _floaters.Add(new Floater { Cell = cell, Text = text, Col = col, T = 0.9f });
+
+	private float BreathScale(Vector2 vis, float hurtT, bool breathes)
+	{
+		float s = 1f;
+		if (breathes)
+			s += Mathf.Sin(Time.GetTicksMsec() / 550f + vis.X * 3.1f + vis.Y * 7.7f) * 0.06f;
+		s += (hurtT / 0.18f) * 0.18f;
+		return s;
+	}
+
+	private void Sprite(string key, Vector2 cell, Vector2 off, Color? mod = null, float scale = 1f)
 	{
 		if (_sheet == null || !_tex.TryGetValue(key, out var t))
 			return;
-		DrawTextureRect(t, new Rect2(off + new Vector2(cell.X * Cell, cell.Y * Cell), new Vector2(Cell, Cell)), false);
+		var center = off + new Vector2((cell.X + 0.5f) * Cell, (cell.Y + 0.5f) * Cell);
+		float size = Cell * scale;
+		DrawTextureRect(t, new Rect2(center - new Vector2(size / 2f, size / 2f), new Vector2(size, size)), false, mod);
 	}
 
 	private void NewRun(ulong seed)
@@ -126,7 +150,9 @@ public partial class Game : Node2D
 		_atk = 3;
 		_kills = 0;
 		_potions = 0;
+		_warnedLow = false;
 		_log.Clear();
+		_floaters.Clear();
 		NextFloor();
 		_state = State.Play;
 		Log("Добро пожаловать в CrossRogue. дойди до лестницы > на 5 этаже.");
@@ -136,6 +162,8 @@ public partial class Game : Node2D
 	{
 		_d.Generate(_seed + (ulong)_depth * 7919);
 		_player = _d.Start;
+		_playerVis = _player;
+		_floorFade = 0f;
 		_mobs.Clear();
 		_items.Clear();
 		_seen.Clear();
@@ -160,7 +188,7 @@ public partial class Game : Node2D
 			if (p == _player || p == _d.Stairs || MobAt(p) != null)
 				continue;
 			var def = _mobDefs[_rng.RandiRange(0, _mobDefs.Count - 1)];
-			_mobs.Add(new Mob { Pos = p, Def = def, Hp = def.hp + _depth });
+			_mobs.Add(new Mob { Pos = p, Vis = p, Def = def, Hp = def.hp + _depth });
 		}
 		for (int i = 0; i < 4; i++)
 		{
@@ -170,6 +198,32 @@ public partial class Game : Node2D
 			_items[p] = new Item { Def = _itemDefs[_rng.RandiRange(0, _itemDefs.Count - 1)] };
 		}
 		UpdateFov();
+	}
+
+	public override void _Process(double delta)
+	{
+		float dt = (float)delta;
+		float k = Mathf.Min(1f, dt * 14f);
+		_playerVis += (_player - _playerVis) * k;
+		foreach (var m in _mobs)
+		{
+			m.Vis += (m.Pos - m.Vis) * k;
+			if (m.HurtT > 0)
+				m.HurtT = Mathf.Max(0, m.HurtT - dt);
+		}
+		if (_shakeT > 0)
+			_shakeT = Mathf.Max(0, _shakeT - dt);
+		if (_playerHurtT > 0)
+			_playerHurtT = Mathf.Max(0, _playerHurtT - dt);
+		if (_floorFade < 1f)
+			_floorFade = Mathf.Min(1f, _floorFade + dt * 3f);
+		for (int i = _floaters.Count - 1; i >= 0; i--)
+		{
+			_floaters[i].T -= dt;
+			if (_floaters[i].T <= 0)
+				_floaters.RemoveAt(i);
+		}
+		QueueRedraw();
 	}
 
 	public override void _Input(InputEvent @event)
@@ -196,6 +250,12 @@ public partial class Game : Node2D
 		{
 			var w = GetWindow();
 			w.Mode = w.Mode == Window.ModeEnum.Fullscreen ? Window.ModeEnum.Windowed : Window.ModeEnum.Fullscreen;
+			return;
+		}
+		if (k.Keycode == Key.Tab)
+		{
+			_showLog = !_showLog;
+			_logLabel.Visible = _showLog;
 			return;
 		}
 		if (_state == State.Menu)
@@ -238,6 +298,9 @@ public partial class Game : Node2D
 				var v = HealValue();
 				_hp = Mathf.Min(_maxHp, _hp + v);
 				Log($"Выпито зелье: +{v} HP. Осталось {_potions}.");
+				AddFloater(_player, $"+{v}", new Color("7fd67f"));
+				if (!LowHp)
+					_warnedLow = false;
 				Play("pickup");
 				MobsTurn();
 				UpdateFov();
@@ -259,6 +322,8 @@ public partial class Game : Node2D
 		if (mob != null)
 		{
 			mob.Hp -= _atk;
+			mob.HurtT = 0.18f;
+			AddFloater(target, $"-{_atk}", new Color("ffd75e"));
 			Log($"Ты бьёшь: {mob.Def.name} -{_atk} HP.");
 			Play("hit");
 			if (mob.Hp <= 0)
@@ -318,6 +383,9 @@ public partial class Game : Node2D
 			if (dist == 1)
 			{
 				_hp -= m.Def.atk;
+				_shakeT = 0.3f;
+				_playerHurtT = 0.18f;
+				AddFloater(_player, $"-{m.Def.atk}", new Color("e05a5a"));
 				Log($"{m.Def.name} бьёт тебя: -{m.Def.atk} HP.");
 				Play("hit");
 				if (_hp <= 0)
@@ -326,6 +394,11 @@ public partial class Game : Node2D
 					Play("death");
 					Log("Ты погиб...");
 					return;
+				}
+				if (LowHp && !_warnedLow)
+				{
+					_warnedLow = true;
+					Log("Критическое состояние! Выпей зелье [H]!");
 				}
 				continue;
 			}
@@ -349,6 +422,7 @@ public partial class Game : Node2D
 		foreach (var p in _vis)
 			_seen.Add(p);
 		_hud.Text = $"HP {_hp}/{_maxHp}   Атака {_atk}   Зелья {_potions}/3 [H]   Этаж {_depth}/{MaxDepth}   Убито {_kills}   Seed {_seed}";
+		_hud.AddThemeColorOverride("font_color", LowHp ? new Color("e05a5a") : Colors.White);
 		QueueRedraw();
 	}
 
@@ -381,13 +455,17 @@ public partial class Game : Node2D
 		}
 		if (_state == State.Menu)
 		{
-			Centered("CROSSROGUE", 300, 44, new Color("e8c15a"));
+			int ts = 44 + (int)(Mathf.Sin(Time.GetTicksMsec() / 400f) * 2f);
+			Centered("CROSSROGUE", 300, ts, new Color("e8c15a"));
 			Centered("кроссплатформенный roguelike", 350, 20, Colors.White);
 			Centered("Enter — начать игру", 400, 20, new Color("9aa9c9"));
-			Centered("WASD/стрелки — ход и атака, Space — ждать, H — зелье, F11 — фуллскрин", 430, 16, new Color("9aa9c9"));
+			Centered("WASD/стрелки — ход и атака, Space — ждать, H — зелье, Tab — лог, F11 — фуллскрин", 430, 16, new Color("9aa9c9"));
 			return;
 		}
-		var off = new Vector2((vp.X - _d.W * Cell) / 2f, 40);
+		var shake = _shakeT > 0
+			? new Vector2((float)GD.RandRange(-1, 1), (float)GD.RandRange(-1, 1)) * (_shakeT * 14f)
+			: Vector2.Zero;
+		var off = new Vector2((vp.X - _d.W * Cell) / 2f, 40) + shake;
 		for (int y = 0; y < _d.H; y++)
 			for (int x = 0; x < _d.W; x++)
 			{
@@ -405,16 +483,19 @@ public partial class Game : Node2D
 		foreach (var kv in _items)
 			if (_vis.Contains(kv.Key))
 			{
+				float bob = Mathf.Sin(Time.GetTicksMsec() / 250f + kv.Key.X * 7 + kv.Key.Y * 13) * 2f;
+				var bo = off + new Vector2(0, bob);
 				var ik = kv.Value.Def.effect == "heal" ? "potion" : "sword";
 				if (_tex.ContainsKey(ik))
-					Sprite(ik, kv.Key, off);
+					Sprite(ik, kv.Key, bo);
 				else
-					Glyph(kv.Key, kv.Value.Def.glyph, kv.Value.Def.color, off);
+					Glyph(kv.Key, kv.Value.Def.glyph, kv.Value.Def.color, bo);
 			}
 		if (_seen.Contains(_d.Stairs))
 		{
+			float pulse = 0.75f + 0.25f * Mathf.Sin(Time.GetTicksMsec() / 300f);
 			if (_tex.ContainsKey("stairs"))
-				Sprite("stairs", _d.Stairs, off);
+				Sprite("stairs", _d.Stairs, off, new Color(1, 1, 1, pulse));
 			else
 				Glyph(_d.Stairs, ">", _vis.Contains(_d.Stairs) ? "7fd67f" : "3f6b3f", off);
 		}
@@ -422,15 +503,47 @@ public partial class Game : Node2D
 			if (_vis.Contains(m.Pos))
 			{
 				var mk = MobKey(m.Def.name);
+				float sc = BreathScale(m.Vis, m.HurtT, mk != "skeleton");
 				if (_tex.ContainsKey(mk))
-					Sprite(mk, m.Pos, off);
+					Sprite(mk, m.Vis, off, null, sc);
 				else
-					Glyph(m.Pos, m.Def.glyph, m.Def.color, off);
+					Glyph(m.Vis, m.Def.glyph, m.Def.color, off, sc);
+				if (m.HurtT > 0)
+					DrawRect(new Rect2(off + new Vector2(m.Vis.X * Cell, m.Vis.Y * Cell), new Vector2(Cell, Cell)),
+						new Color(1, 1, 1, (m.HurtT / 0.18f) * 0.65f));
 			}
+		var pc = off + new Vector2((_playerVis.X + 0.5f) * Cell, (_playerVis.Y + 0.5f) * Cell);
+		float glow = 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 350f);
+		DrawCircle(pc, Cell * 0.55f, new Color(0.95f, 0.8f, 0.3f, 0.16f + 0.10f * glow));
+		float psc = BreathScale(_playerVis, _playerHurtT, true);
 		if (_tex.ContainsKey("player"))
-			Sprite("player", _player, off);
+			Sprite("player", _playerVis, off, null, psc);
 		else
-			Glyph(_player, "@", "ffd75e", off);
+			Glyph(_playerVis, "@", "ffd75e", off, psc);
+		float abob = Mathf.Sin(Time.GetTicksMsec() / 250f) * 3f;
+		float ax = off.X + (_playerVis.X + 0.5f) * Cell;
+		float ay = off.Y + _playerVis.Y * Cell - 4f + abob;
+		DrawColoredPolygon(new Vector2[]
+		{
+			new Vector2(ax - 6f, ay - 8f),
+			new Vector2(ax + 6f, ay - 8f),
+			new Vector2(ax, ay)
+		}, new Color("ffd75e"));
+		foreach (var f in _floaters)
+		{
+			float a = Mathf.Clamp(f.T / 0.9f, 0, 1);
+			var pos = off + new Vector2((f.Cell.X + 0.5f) * Cell, f.Cell.Y * Cell - (0.9f - f.T) * 28f);
+			DrawString(_font, pos, f.Text, HorizontalAlignment.Center, -1, 16, new Color(f.Col.R, f.Col.G, f.Col.B, a));
+		}
+		if (LowHp)
+		{
+			float hpPulse = 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 300f);
+			DrawRect(new Rect2(Vector2.Zero, vp), new Color(0.7f, 0.04f, 0.04f, 0.08f + 0.07f * hpPulse));
+			if (Time.GetTicksMsec() / 450 % 2 == 0)
+				Centered("МАЛО ЗДОРОВЬЯ! H — выпить зелье", 84, 18, new Color("e05a5a"));
+		}
+		if (_floorFade < 1f)
+			DrawRect(new Rect2(Vector2.Zero, vp), new Color(0, 0, 0, 1f - _floorFade));
 		if (_state == State.Dead || _state == State.Win)
 		{
 			DrawRect(new Rect2(0, 250, vp.X, 180), new Color(0, 0, 0, 0.78f));
@@ -451,8 +564,11 @@ public partial class Game : Node2D
 		DrawString(_font, new Vector2(10, 24), $"x={(int)sp.X}  y={(int)sp.Y}   F1 — выйти", HorizontalAlignment.Left, -1, 18, Colors.Yellow);
 	}
 
-	private void Glyph(Vector2I c, string g, string col, Vector2 off)
-		=> DrawChar(_font, off + new Vector2(c.X * Cell + 6, c.Y * Cell + 22), g, 22, new Color(col));
+	private void Glyph(Vector2 c, string g, string col, Vector2 off, float scale = 1f)
+	{
+		float size = 22f * scale;
+		DrawChar(_font, off + new Vector2(c.X * Cell + 15f - 6.5f * scale, c.Y * Cell + 22f * scale), g, (int)size, new Color(col));
+	}
 
 	private void Centered(string t, float y, int size, Color c)
 	{
