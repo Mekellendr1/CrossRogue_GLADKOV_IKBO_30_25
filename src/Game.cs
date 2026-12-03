@@ -810,6 +810,12 @@ public partial class Game : Node2D
 		DrawColoredPolygon(pts, col);
 	}
 
+	private void DrawTextCentered(Vector2 pos, string t, int size, Color c)
+	{
+		var sz = _font.GetStringSize(t, HorizontalAlignment.Left, -1, size);
+		DrawString(_font, pos - sz / 2f, t, HorizontalAlignment.Left, -1, size, c);
+	}
+
 	public override void _Draw()
 	{
 		var vp = GetViewportRect().Size;
@@ -826,6 +832,7 @@ public partial class Game : Node2D
 			Centered("кроссплатформенный roguelike", 350, 20, Colors.White);
 			Centered("Enter — начать игру", 400, 20, new Color("9aa9c9"));
 			Centered("WASD — ход/атака, C — перекат, H — зелье, B — бомба, E — лавка, Tab — лог", 430, 16, new Color("9aa9c9"));
+			Centered("цифра над врагом — ударов до победы · значок у героя — готовность переката", 455, 14, new Color("7f8aa3"));
 			return;
 		}
 		var shake = _shakeT > 0
@@ -882,6 +889,13 @@ public partial class Game : Node2D
 				if (m.Distract > 0)
 					DrawString(_font, off + new Vector2(m.Vis.X * Cell + 10f, m.Vis.Y * Cell + 2f), "?", HorizontalAlignment.Left, -1, 16,
 						new Color("9aa9c9", 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 200f)));
+				int myHits = Mathf.CeilToInt((float)m.Hp / Mathf.Max(1, _atk));
+				int mobDmg = Mathf.Max(1, m.Def.atk - _armor);
+				int mobHits = Mathf.CeilToInt((float)_hp / mobDmg);
+				Color tc = myHits < mobHits ? new Color("7fd67f") : (myHits == mobHits ? new Color("e8c15a") : new Color("e05a5a"));
+				var tpos = new Vector2(off.X + (m.Vis.X + 0.5f) * Cell, off.Y + m.Vis.Y * Cell - 6f);
+				DrawTextCentered(tpos, myHits.ToString(), 12, tc);
+				DrawRect(new Rect2(tpos - new Vector2(8f, 7f), new Vector2(16f, 2f)), new Color(tc.R, tc.G, tc.B, 0.55f));
 			}
 		if (_hasShopRoom && _seen.Contains(_merchant))
 		{
@@ -939,6 +953,21 @@ public partial class Game : Node2D
 			new Vector2(ax + 6f, ay - 8f),
 			new Vector2(ax, ay)
 		}, new Color("ffd75e"));
+		if (!_rollSelect)
+		{
+			var bp = off + new Vector2((_playerVis.X + 0.95f) * Cell, (_playerVis.Y + 0.15f) * Cell);
+			if (_rollCd == 0)
+			{
+				float cg = 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 200f);
+				DrawTextCentered(bp + new Vector2(1f, 1f), "C", 12, new Color(0, 0, 0, 0.6f));
+				DrawTextCentered(bp, "C", 12, new Color("ffd75e", 0.6f + 0.4f * cg));
+			}
+			else
+			{
+				DrawTextCentered(bp + new Vector2(1f, 1f), _rollCd.ToString(), 12, new Color(0, 0, 0, 0.6f));
+				DrawTextCentered(bp, _rollCd.ToString(), 12, new Color("9aa9c9"));
+			}
+		}
 		foreach (var f in _floaters)
 		{
 			float a = Mathf.Clamp(f.T / 0.9f, 0, 1);
@@ -1007,7 +1036,7 @@ public partial class Game : Node2D
 	{
 		float s = Mathf.Min(vp.X / _sheet.GetWidth(), vp.Y / _sheet.GetHeight());
 		var off = (vp - new Vector2(_sheet.GetWidth(), _sheet.GetHeight()) * s) / 2f;
-	 DrawTextureRect(_sheet, new Rect2(off, new Vector2(_sheet.GetWidth(), _sheet.GetHeight()) * s), false);
+		DrawTextureRect(_sheet, new Rect2(off, new Vector2(_sheet.GetWidth(), _sheet.GetHeight()) * s), false);
 		DrawLine(new Vector2(_mouse.X, 0), new Vector2(_mouse.X, vp.Y), Colors.Red);
 		DrawLine(new Vector2(0, _mouse.Y), new Vector2(vp.X, _mouse.Y), Colors.Red);
 		var sp = (_mouse - off) / s;
