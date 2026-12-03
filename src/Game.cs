@@ -44,6 +44,11 @@ public partial class Game : Node2D
 	private float _playerHurtT;
 	private int _rollCd;
 	private Vector2I _lastDir = new(0, 1);
+	private bool _rollSelect;
+	private readonly List<Vector2I> _rollDirs = new();
+	private float _noMoneyT;
+	private string _noMoneyMsg = "";
+	private readonly Rect2[] _shopBtns = new Rect2[3];
 	private readonly List<Floater> _floaters = new();
 	private readonly List<Bomb> _bombs = new();
 	private readonly List<Particle> _parts = new();
@@ -155,16 +160,43 @@ public partial class Game : Node2D
 		DrawTextureRect(t, new Rect2(center - new Vector2(size / 2f, size / 2f), new Vector2(size, size)), false, mod);
 	}
 
-	private void Buy(int price, Action apply)
+	private bool Buy(int price, Action apply)
 	{
 		if (_gold < price)
-		{
-			Log("Мало золота.");
-			return;
-		}
+			return false;
 		_gold -= price;
 		apply();
 		Play("pickup");
+		return true;
+	}
+
+	private void ShowNoMoney(string what)
+	{
+		_noMoneyT = 1.3f;
+		_noMoneyMsg = $"Не хватает золота на {what}";
+		Play("hit");
+	}
+
+	private void ShopTry(int idx)
+	{
+		switch (idx)
+		{
+			case 0:
+				if (!Buy(PriceBomb, () => { _bombCount++; Log("Куплена бомба. B — поставить."); }))
+					ShowNoMoney("бомбу");
+				break;
+			case 1:
+				if (_armor >= 3) { Log("Броня уже максимальна."); break; }
+				if (!Buy(PriceArmor, () => { _armor++; Log($"Куплена броня: {_armor}/3."); }))
+					ShowNoMoney("броню");
+				break;
+			case 2:
+				if (_potions >= 3) { Log("Сумка полна."); break; }
+				if (!Buy(PricePotion, () => { _potions++; Log($"Куплено зелье: {_potions}/3."); }))
+					ShowNoMoney("зелье");
+				break;
+		}
+		QueueRedraw();
 	}
 
 	private void DropCoins(Vector2I pos)
@@ -201,7 +233,7 @@ public partial class Game : Node2D
 
 	private void Explode(Vector2I c)
 	{
-		Play("death");
+		Play("bomb");
 		_shakeT = 0.5f;
 		AddFloater(c, "БУМ!", new Color("ffb347"));
 		for (int i = 0; i < 26; i++)
@@ -277,6 +309,9 @@ public partial class Game : Node2D
 		_armor = 0;
 		_swords = 0;
 		_rollCd = 0;
+		_rollSelect = false;
+		_rollDirs.Clear();
+		_noMoneyT = 0f;
 		_lastDir = new Vector2I(0, 1);
 		_warnedLow = false;
 		_shopOpen = false;
@@ -295,6 +330,8 @@ public partial class Game : Node2D
 		_player = _d.Start;
 		_playerVis = _player;
 		_floorFade = 0f;
+		_rollSelect = false;
+		_rollDirs.Clear();
 		_mobs.Clear();
 		_items.Clear();
 		_seen.Clear();
@@ -370,6 +407,8 @@ public partial class Game : Node2D
 			_shakeT = Mathf.Max(0, _shakeT - dt);
 		if (_playerHurtT > 0)
 			_playerHurtT = Mathf.Max(0, _playerHurtT - dt);
+		if (_noMoneyT > 0)
+			_noMoneyT = Mathf.Max(0, _noMoneyT - dt);
 		if (_floorFade < 1f)
 			_floorFade = Mathf.Min(1f, _floorFade + dt * 3f);
 		for (int i = _floaters.Count - 1; i >= 0; i--)
@@ -386,8 +425,17 @@ public partial class Game : Node2D
 		if (@event is InputEventMouse m)
 		{
 			_mouse = m.Position;
-			if (_debugSheet)
+			if (_debugSheet || _shopOpen || _rollSelect)
 				QueueRedraw();
+		}
+		if (@event is InputEventMouseButton mb && mb.Pressed && mb.ButtonIndex == MouseButton.Left && _shopOpen)
+		{
+			for (int i = 0; i < 3; i++)
+				if (_shopBtns[i].HasPoint(mb.Position))
+				{
+					ShopTry(i);
+					return;
+				}
 		}
 	}
 
@@ -413,6 +461,47 @@ public partial class Game : Node2D
 			_logLabel.Visible = _showLog;
 			return;
 		}
+		if (_rollSelect)
+		{
+			if (k.Keycode == Key.Escape)
+			{
+				_rollSelect = false;
+				_rollDirs.Clear();
+				QueueRedraw();
+				return;
+			}
+			Vector2I rd = k.Keycode switch
+			{
+				Key.Up or Key.W => new Vector2I(0, -1),
+				Key.Down or Key.S => new Vector2I(0, 1),
+				Key.Left or Key.A => new Vector2I(-1, 0),
+				Key.Right or Key.D => new Vector2I(1, 0),
+				_ => Vector2I.Zero
+			};
+			if (rd == Vector2I.Zero)
+				return;
+			if (!_rollDirs.Contains(rd))
+			{
+				Log("Туда не перекатиться.");
+				return;
+			}
+			var mid = _player + rd;
+			var land = _player + rd * 2;
+			var victim = MobAt(mid);
+			if (victim != null)
+				victim.Skip = 1;
+			_player = land;
+			_rollCd = 3;
+			_lastDir = rd;
+			_rollSelect = false;
+			_rollDirs.Clear();
+			Log(victim != null ? "Перекат через противника — он не успел ударить!" : "Перекат!");
+			SpawnSparks(mid, 5, new Color("9aa9c9"));
+			SpawnSparks(land, 5, new Color("9aa9c9"));
+			Play("hit");
+			EndTurn();
+			return;
+		}
 		if (_shopOpen)
 		{
 			if (k.Keycode == Key.Escape || k.Keycode == Key.E)
@@ -422,21 +511,11 @@ public partial class Game : Node2D
 				return;
 			}
 			if (k.Keycode == Key.Key1)
-				Buy(PriceBomb, () => { _bombCount++; Log("Куплена бомба. B — поставить."); });
+				ShopTry(0);
 			else if (k.Keycode == Key.Key2)
-			{
-				if (_armor >= 3)
-					Log("Броня уже максимальна.");
-				else
-					Buy(PriceArmor, () => { _armor++; Log($"Куплена броня: {_armor}/3."); });
-			}
+				ShopTry(1);
 			else if (k.Keycode == Key.Key3)
-			{
-				if (_potions >= 3)
-					Log("Сумка полна.");
-				else
-					Buy(PricePotion, () => { _potions++; Log($"Куплено зелье: {_potions}/3."); });
-			}
+				ShopTry(2);
 			QueueRedraw();
 			return;
 		}
@@ -507,25 +586,27 @@ public partial class Game : Node2D
 				Log($"Перекат восстановится через {_rollCd} ход(а).");
 			else
 			{
-				var mid = _player + _lastDir;
-				var land = _player + _lastDir * 2;
-				if (_d.IsWall(mid.X, mid.Y) || (_hasShopRoom && mid == _merchant))
-					Log("На пути стена — перекат невозможен.");
-				else if (!_d.IsFloor(land.X, land.Y) || MobAt(land) != null || (_hasShopRoom && land == _merchant))
-					Log("Туда нельзя перекатиться.");
+				_rollDirs.Clear();
+				var four = new[] { new Vector2I(0, -1), new Vector2I(0, 1), new Vector2I(-1, 0), new Vector2I(1, 0) };
+				foreach (var rd in four)
+				{
+					var mid = _player + rd;
+					var land = _player + rd * 2;
+					if (_d.IsWall(mid.X, mid.Y) || (_hasShopRoom && mid == _merchant))
+						continue;
+					if (!_d.IsFloor(land.X, land.Y) || MobAt(land) != null || (_hasShopRoom && land == _merchant))
+						continue;
+					_rollDirs.Add(rd);
+				}
+				if (_rollDirs.Count == 0)
+					Log("Перекатывать некуда.");
 				else
 				{
-					var victim = MobAt(mid);
-					if (victim != null)
-						victim.Skip = 1;
-					_player = land;
-					_rollCd = 3;
-					Log(victim != null ? "Перекат через противника — он не успел ударить!" : "Перекат!");
-					SpawnSparks(mid, 5, new Color("9aa9c9"));
-					SpawnSparks(land, 5, new Color("9aa9c9"));
+					_rollSelect = true;
 					Play("pickup");
-					EndTurn();
+					Log("Выбери направление переката (WASD/стрелки, Esc — отмена).");
 				}
+				QueueRedraw();
 			}
 			return;
 		}
@@ -715,6 +796,20 @@ public partial class Game : Node2D
 		}
 	}
 
+	private void DrawArrow(Vector2 center, Vector2I dir, Color col)
+	{
+		Vector2[] pts;
+		if (dir == new Vector2I(0, -1))
+			pts = new[] { new Vector2(center.X - 7f, center.Y + 5f), new Vector2(center.X + 7f, center.Y + 5f), new Vector2(center.X, center.Y - 7f) };
+		else if (dir == new Vector2I(0, 1))
+			pts = new[] { new Vector2(center.X - 7f, center.Y - 5f), new Vector2(center.X + 7f, center.Y - 5f), new Vector2(center.X, center.Y + 7f) };
+		else if (dir == new Vector2I(-1, 0))
+			pts = new[] { new Vector2(center.X + 5f, center.Y - 7f), new Vector2(center.X + 5f, center.Y + 7f), new Vector2(center.X - 7f, center.Y) };
+		else
+			pts = new[] { new Vector2(center.X - 5f, center.Y - 7f), new Vector2(center.X - 5f, center.Y + 7f), new Vector2(center.X + 7f, center.Y) };
+		DrawColoredPolygon(pts, col);
+	}
+
 	public override void _Draw()
 	{
 		var vp = GetViewportRect().Size;
@@ -807,6 +902,17 @@ public partial class Game : Node2D
 			else
 				DrawString(_font, mc + new Vector2(-4f, -Cell * 0.7f + mbob), "$", HorizontalAlignment.Left, -1, 16, new Color("ffd75e", 0.5f + 0.5f * mg));
 		}
+		if (_rollSelect)
+		{
+			float rg = 0.5f + 0.5f * Mathf.Sin(Time.GetTicksMsec() / 180f);
+			foreach (var rd in _rollDirs)
+			{
+				var land = _player + rd * 2;
+				var lr = off + new Vector2(land.X * Cell, land.Y * Cell);
+				DrawRect(new Rect2(lr, new Vector2(Cell, Cell)), new Color(1f, 0.85f, 0.3f, 0.25f + 0.35f * rg));
+				DrawArrow(lr + new Vector2(Cell * 0.5f, Cell * 0.5f), rd, new Color("ffd75e", 0.7f + 0.3f * rg));
+			}
+		}
 		foreach (var b in _bombs)
 			if (_vis.Contains(b.Cell))
 				Glyph(b.Cell, "o", Time.GetTicksMsec() / 200 % 2 == 0 ? "e05a5a" : "ffd75e", off);
@@ -856,11 +962,37 @@ public partial class Game : Node2D
 		if (_shopOpen)
 		{
 			DrawRect(new Rect2(Vector2.Zero, vp), new Color(0, 0, 0, 0.6f));
-			Centered($"ТОРГОВЕЦ   золото: {_gold}", 260, 26, new Color("e8c15a"));
-			Centered("1) Бомба — 10 з   (B — поставить, взрыв через 3 хода)", 310, 18, Colors.White);
-			Centered("2) Броня — 15 з   (снижает урон на 1, максимум 3)", 340, 18, Colors.White);
-			Centered("3) Зелье — 8 з    (H — выпить, максимум 3)", 370, 18, Colors.White);
-			Centered("Esc или E — выйти из лавки", 410, 16, new Color("9aa9c9"));
+			Centered($"ТОРГОВЕЦ   золото: {_gold}", 240, 26, new Color("e8c15a"));
+			float bw = 460f, bh = 46f, bx = (vp.X - bw) / 2f, by = 290f;
+			string[] labels =
+			{
+				$"1)  Бомба — {PriceBomb} з   (B — поставить)",
+				$"2)  Броня — {PriceArmor} з   (урон -1, макс 3)",
+				$"3)  Зелье — {PricePotion} з   (H — выпить, макс 3)"
+			};
+			int[] prices = { PriceBomb, PriceArmor, PricePotion };
+			for (int i = 0; i < 3; i++)
+			{
+				var r = new Rect2(bx, by + i * 56f, bw, bh);
+				_shopBtns[i] = r;
+				bool afford = _gold >= prices[i];
+				bool hover = r.HasPoint(_mouse);
+				DrawRect(r, new Color(hover ? "2a2f3e" : "1a1e29"));
+				DrawRect(new Rect2(r.Position, new Vector2(r.Size.X, 2f)), new Color(afford ? "e8c15a" : "5a5a5a"));
+				DrawString(_font, r.Position + new Vector2(16f, 30f), labels[i], HorizontalAlignment.Left, -1, 17,
+					afford ? (hover ? Colors.White : new Color("d8d8d8")) : new Color("8a6a6a"));
+			}
+			Centered("Клик по кнопке или клавиши 1/2/3.  Esc или E — выйти", 470, 15, new Color("9aa9c9"));
+		}
+		if (_noMoneyT > 0)
+		{
+			float na = Mathf.Clamp(_noMoneyT / 1.3f, 0, 1);
+			float blink = Time.GetTicksMsec() / 120 % 2 == 0 ? 1f : 0.6f;
+			var nr = new Rect2((vp.X - 360f) / 2f, vp.Y - 150f, 360f, 70f);
+			DrawRect(nr, new Color(0.12f, 0.02f, 0.02f, 0.85f * na));
+			DrawRect(new Rect2(nr.Position, new Vector2(nr.Size.X, 3f)), new Color("e05a5a", na * blink));
+			DrawString(_font, nr.Position + new Vector2(20f, 30f), "НЕТ ДЕНЕГ", HorizontalAlignment.Left, -1, 24, new Color("e05a5a", na * blink));
+			DrawString(_font, nr.Position + new Vector2(20f, 54f), _noMoneyMsg, HorizontalAlignment.Left, -1, 14, new Color("ffb0b0", na));
 		}
 		if (_state == State.Dead || _state == State.Win)
 		{
@@ -875,7 +1007,7 @@ public partial class Game : Node2D
 	{
 		float s = Mathf.Min(vp.X / _sheet.GetWidth(), vp.Y / _sheet.GetHeight());
 		var off = (vp - new Vector2(_sheet.GetWidth(), _sheet.GetHeight()) * s) / 2f;
-		DrawTextureRect(_sheet, new Rect2(off, new Vector2(_sheet.GetWidth(), _sheet.GetHeight()) * s), false);
+	 DrawTextureRect(_sheet, new Rect2(off, new Vector2(_sheet.GetWidth(), _sheet.GetHeight()) * s), false);
 		DrawLine(new Vector2(_mouse.X, 0), new Vector2(_mouse.X, vp.Y), Colors.Red);
 		DrawLine(new Vector2(0, _mouse.Y), new Vector2(vp.X, _mouse.Y), Colors.Red);
 		var sp = (_mouse - off) / s;
