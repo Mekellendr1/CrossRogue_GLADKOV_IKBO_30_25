@@ -33,6 +33,7 @@ public partial class Game : Node2D
 	private readonly Dictionary<string, AtlasTexture> _tex = new();
 	private bool _debugSheet;
 	private bool _demoSeed;
+	private LineEdit _seedInput;
 	private bool _showLog;
 	private bool _warnedLow;
 	private bool _shopOpen;
@@ -81,9 +82,20 @@ public partial class Game : Node2D
 		_logLabel.AddThemeColorOverride("font_color", new Color("9aa9c9"));
 		_logLabel.AddThemeFontOverride("font", _font);
 		AddChild(_logLabel);
+		_seedInput = new LineEdit
+		{
+			PlaceholderText = "Код карты (пусто = случайный)",
+			Position = new Vector2((1024 - 260) / 2f, 470),
+			Size = new Vector2(260, 28)
+		};
+		_seedInput.AddThemeFontOverride("font", _font);
+		_seedInput.AddThemeFontSizeOverride("font_size", 14);
+		_seedInput.TextSubmitted += OnSeedSubmitted;
+		AddChild(_seedInput);
 		_mobDefs = JsonSerializer.Deserialize<List<MobDef>>(FileAccess.GetFileAsString("res://data/mobs.json"));
 		_itemDefs = JsonSerializer.Deserialize<List<ItemDef>>(FileAccess.GetFileAsString("res://data/items.json"));
 		LoadTiles();
+		SyncMenuWidgets();
 		QueueRedraw();
 	}
 
@@ -297,6 +309,23 @@ public partial class Game : Node2D
 		UpdateFov();
 	}
 
+	private void SyncMenuWidgets()
+	{
+		if (_seedInput == null)
+			return;
+		_seedInput.Visible = (_state == State.Menu);
+		if (_state == State.Menu)
+			_seedInput.ReleaseFocus();
+	}
+
+	private void OnSeedSubmitted(string s)
+	{
+		if (_state != State.Menu)
+			return;
+		if (ulong.TryParse(s, out var sd))
+			NewRun(sd);
+	}
+
 	private void NewRun(ulong seed)
 	{
 		_seed = seed;
@@ -322,6 +351,7 @@ public partial class Game : Node2D
 		_parts.Clear();
 		NextFloor();
 		_state = State.Play;
+		SyncMenuWidgets();
 		Log("Добро пожаловать в CrossRogue. дойди до лестницы > на 5 этаже.");
 	}
 
@@ -522,6 +552,13 @@ public partial class Game : Node2D
 		}
 		if (_state == State.Menu)
 		{
+			if (k.Keycode == Key.Escape && _seedInput != null && _seedInput.HasFocus())
+			{
+				_seedInput.ReleaseFocus();
+				QueueRedraw();
+				return;
+			}
+			SyncMenuWidgets();
 			if (k.Keycode == Key.F3) { _demoSeed = !_demoSeed;
 				Log(_demoSeed ? "Демо-код карты: 12345 (повторяемо)" : "Случайный код карты");
 				QueueRedraw(); return; }
@@ -535,13 +572,17 @@ public partial class Game : Node2D
 			if (k.Keycode == Key.R)
 				NewRun((ulong)Time.GetTicksMsec());
 			if (k.Keycode == Key.Escape)
+			{
 				_state = State.Menu;
+				SyncMenuWidgets();
+			}
 			QueueRedraw();
 			return;
 		}
 		if (k.Keycode == Key.Escape)
 		{
 			_state = State.Menu;
+			SyncMenuWidgets();
 			QueueRedraw();
 			return;
 		}
@@ -835,7 +876,7 @@ public partial class Game : Node2D
 			Centered("CROSSROGUE", 300, ts, new Color("e8c15a"));
 			Centered("кроссплатформенный roguelike", 350, 20, Colors.White);
 			Centered("Enter — начать игру", 400, 20, new Color("9aa9c9"));
-			Centered("WASD — ход/атака, C — перекат, H — зелье, B — бомба, E — лавка, Tab — лог, F3 - демо-код", 430, 16, new Color("9aa9c9"));
+			Centered("WASD — ход/атака, C — перекат, H — зелье, B — бомба, E — лавка, Tab — лог, F3 - демо-код, клик в поле + Enter - свой код", 430, 16, new Color("9aa9c9"));
 			Centered("цифра над врагом — ударов до победы · значок у героя — готовность переката", 455, 14, new Color("7f8aa3"));
 			return;
 		}
