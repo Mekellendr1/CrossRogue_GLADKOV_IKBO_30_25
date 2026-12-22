@@ -577,8 +577,8 @@ public partial class Game : Node2D
 			else
 			{
 				_bombCount--;
-				_bombs.Add(new Bomb { Cell = _player, Fuse = 3 });
-				Log("Бомба установлена: взрыв через 3 хода! Отойди!");
+				_bombs.Add(new Bomb { Cell = _player, Fuse = 5 });
+				Log("Бомба установлена: взрыв через 5 ходов! Отойди!");
 				Play("pickup");
 				EndTurn();
 			}
