@@ -32,6 +32,7 @@ public partial class Game : Node2D
 	private Texture2D _sheet;
 	private readonly Dictionary<string, AtlasTexture> _tex = new();
 	private bool _debugSheet;
+	private bool _demoSeed;
 	private bool _showLog;
 	private bool _warnedLow;
 	private bool _shopOpen;
@@ -521,8 +522,11 @@ public partial class Game : Node2D
 		}
 		if (_state == State.Menu)
 		{
+			if (k.Keycode == Key.F3) { _demoSeed = !_demoSeed;
+				Log(_demoSeed ? "Демо-код карты: 12345 (повторяемо)" : "Случайный код карты");
+				QueueRedraw(); return; }
 			if (k.Keycode == Key.Enter)
-				NewRun((ulong)Time.GetTicksMsec());
+				NewRun(_demoSeed ? 12345UL : (ulong)Time.GetTicksMsec());
 			QueueRedraw();
 			return;
 		}
@@ -773,7 +777,7 @@ public partial class Game : Node2D
 		_vis = new HashSet<Vector2I>(_d.Fov(_player, 8));
 		foreach (var p in _vis)
 			_seen.Add(p);
-		_hud.Text = $"HP {_hp}/{_maxHp}  Атк {_atk}  Зелья {_potions}/3 [H]  Бомбы {_bombCount} [B]  Броня {_armor}  Золото {_gold}  Этаж {_depth}/{MaxDepth}  Seed {_seed}";
+		_hud.Text = $"HP {_hp}/{_maxHp}  Атк {_atk}  Зелья {_potions}/3 [H]  Бомбы {_bombCount} [B]  Броня {_armor}  Золото {_gold}  Этаж {_depth}/{MaxDepth}  Код карты {_seed}";
 		_hud.AddThemeColorOverride("font_color", LowHp ? new Color("e05a5a") : Colors.White);
 		QueueRedraw();
 	}
@@ -831,7 +835,7 @@ public partial class Game : Node2D
 			Centered("CROSSROGUE", 300, ts, new Color("e8c15a"));
 			Centered("кроссплатформенный roguelike", 350, 20, Colors.White);
 			Centered("Enter — начать игру", 400, 20, new Color("9aa9c9"));
-			Centered("WASD — ход/атака, C — перекат, H — зелье, B — бомба, E — лавка, Tab — лог", 430, 16, new Color("9aa9c9"));
+			Centered("WASD — ход/атака, C — перекат, H — зелье, B — бомба, E — лавка, Tab — лог, F3 - демо-код", 430, 16, new Color("9aa9c9"));
 			Centered("цифра над врагом — ударов до победы · значок у героя — готовность переката", 455, 14, new Color("7f8aa3"));
 			return;
 		}
@@ -1027,7 +1031,7 @@ public partial class Game : Node2D
 		{
 			DrawRect(new Rect2(0, 250, vp.X, 180), new Color(0, 0, 0, 0.78f));
 			Centered(_state == State.Dead ? "ТЫ ПОГИБ" : "ПОБЕДА: 5 ЭТАЖЕЙ ПРОЙДЕНЫ", 300, 36, _state == State.Dead ? new Color("e05a5a") : new Color("7fd67f"));
-			Centered($"Этаж {_depth}, убито врагов: {_kills}, золото {_gold}, seed {_seed}", 350, 20, Colors.White);
+			Centered($"Этаж {_depth}, убито врагов: {_kills}, золото {_gold}, Код карты {_seed}", 350, 20, Colors.White);
 			Centered("R — новый забег, Esc — меню", 385, 18, new Color("9aa9c9"));
 		}
 	}
